@@ -36,6 +36,7 @@ state = {
     "pit_loss_sc": 14.0,
     "track_path": "",
     "track_sectors": None,
+    "track_loop": None,
     "start_pos": None,
     "track_status": [],
     "rc_messages": [],
@@ -1711,6 +1712,7 @@ def load_race(year: int = 2026, gp: str = "Qatar", session_type: str = "R"):
         "rc_messages": [],
         "track_path": "",
         "track_sectors": None,
+        "track_loop": None,
         "start_pos": None,
         "drivers": {},
         "is_quali": is_quali,
@@ -1745,21 +1747,29 @@ def load_race(year: int = 2026, gp: str = "Qatar", session_type: str = "R"):
                 "drivers": sorted(laps["Driver"].dropna().unique().tolist()),
             })
 
-    if not session.weather_data.empty:
-        w = session.weather_data.copy()
-        w["t_sec"] = w["Time"].dt.total_seconds()
-        new_data["weather"] = w
+    try:
+        wd = session.weather_data
+        if wd is not None and not wd.empty:
+            w = wd.copy()
+            w["t_sec"] = w["Time"].dt.total_seconds()
+            new_data["weather"] = w
+    except Exception:
+        pass
 
     # --- STATUS TORU (Track Status) ---
     ts_list = []
-    if session.track_status is not None and not session.track_status.empty:
-        for _, row in session.track_status.iterrows():
-            if pd.notna(row["Time"]):
-                t_sec = float(row["Time"].total_seconds())
-                code = str(row["Status"])
-                label, kind = TRACK_STATUS_MAP.get(code, ("GREEN", "green"))
-                ts_list.append({"t": t_sec, "label": label, "kind": kind})
-        ts_list.sort(key=lambda x: x["t"])
+    try:
+        ts_df = session.track_status
+        if ts_df is not None and not ts_df.empty:
+            for _, row in ts_df.iterrows():
+                if pd.notna(row["Time"]):
+                    t_sec = float(row["Time"].total_seconds())
+                    code = str(row["Status"])
+                    label, kind = TRACK_STATUS_MAP.get(code, ("GREEN", "green"))
+                    ts_list.append({"t": t_sec, "label": label, "kind": kind})
+            ts_list.sort(key=lambda x: x["t"])
+    except Exception:
+        pass
     new_data["track_status"] = ts_list
 
     # --- KOMUNIKATY SĘDZIÓW (Race Control) ---
@@ -1904,8 +1914,28 @@ def load_race(year: int = 2026, gp: str = "Qatar", session_type: str = "R"):
                     map_transform = (min_x, min_y, scale, off_x, off_y, svg_h)
                     new_data["track_path"] = svg["track_path"]
                     new_data["start_pos"] = svg["start_pos"]
+                    # Zbuduj sparametryzowaną pętlę [0..1] do animacji bolidów bez pos_data
+                    mv_rx = np.asarray(mv["x"], dtype=float)
+                    mv_ry = np.asarray(mv["y"], dtype=float)
+                    lsx = ((mv_rx - min_x) * scale + off_x).astype(np.float32)
+                    lsy = (svg_h - ((mv_ry - min_y) * scale + off_y)).astype(np.float32)
+                    lsx = np.append(lsx, lsx[0])
+                    lsy = np.append(lsy, lsy[0])
+                    ds = np.hypot(np.diff(lsx), np.diff(lsy))
+                    cum = np.concatenate(([0.0], np.cumsum(ds)))
+                    if cum[-1] > 0:
+                        new_data["track_loop"] = ((cum / cum[-1]).astype(np.float32), lsx, lsy)
         except Exception:
             pass
+
+    try:
+        car_data_map = session.car_data or {}
+    except Exception:
+        car_data_map = {}
+    try:
+        pos_data_map = session.pos_data or {}
+    except Exception:
+        pos_data_map = {}
 
     # --- KIEROWCY + TELEMETRIA + POZYCJE X/Y ---
     for drv_num in session.drivers:
@@ -1918,7 +1948,7 @@ def load_race(year: int = 2026, gp: str = "Qatar", session_type: str = "R"):
         if drv_laps.empty:
             continue
 
-        car_df = session.car_data.get(drv_num)
+        car_df = car_data_map.get(drv_num)
         if car_df is not None and not car_df.empty:
             cd_t = car_df["SessionTime"].dt.total_seconds().to_numpy()
             cd_v = car_df["Speed"].fillna(0).to_numpy()
@@ -1927,7 +1957,7 @@ def load_race(year: int = 2026, gp: str = "Qatar", session_type: str = "R"):
 
         pos_t = pos_sx = pos_sy = None
         if map_transform is not None:
-            pos_df = session.pos_data.get(drv_num)
+            pos_df = pos_data_map.get(drv_num)
             if pos_df is not None and not pos_df.empty:
                 min_x, min_y, scale, off_x, off_y, h_svg = map_transform
                 pt = pos_df["SessionTime"].dt.total_seconds().to_numpy()
@@ -2254,9 +2284,15 @@ def build_quali_frame(t_now: float):
 
         ref = cur_lap_rec or seg_best_rec or last_completed or d["laps"][0]
         mx = my = None
-        if d["pos_t"] is not None and elim_seg is None and q_status != "PIT":
-            mx = round(float(np.interp(t_now, d["pos_t"], d["pos_sx"])), 1)
-            my = round(float(np.interp(t_now, d["pos_t"], d["pos_sy"])), 1)
+        if elim_seg is None and q_status != "PIT":
+            if d["pos_t"] is not None:
+                mx = round(float(np.interp(t_now, d["pos_t"], d["pos_sx"])), 1)
+                my = round(float(np.interp(t_now, d["pos_t"], d["pos_sy"])), 1)
+            elif state.get("track_loop") is not None and cur_lap_rec is not None:
+                lp_f, lp_x, lp_y = state["track_loop"]
+                frac = max(0.0, min(1.0, (t_now - cur_lap_rec["t0"]) / max(1.0, cur_lap_rec["t1"] - cur_lap_rec["t0"])))
+                mx = round(float(np.interp(frac, lp_f, lp_x)), 1)
+                my = round(float(np.interp(frac, lp_f, lp_y)), 1)
 
         last_comp_in_seg = (
             last_completed is not None
@@ -2611,9 +2647,15 @@ def build_practice_frame(t_now: float):
 
         ref = cur_lap_rec or last_completed or best_rec or d["laps"][0]
         mx = my = None
-        if d["pos_t"] is not None and p_status != "PIT":
-            mx = round(float(np.interp(t_now, d["pos_t"], d["pos_sx"])), 1)
-            my = round(float(np.interp(t_now, d["pos_t"], d["pos_sy"])), 1)
+        if p_status != "PIT":
+            if d["pos_t"] is not None:
+                mx = round(float(np.interp(t_now, d["pos_t"], d["pos_sx"])), 1)
+                my = round(float(np.interp(t_now, d["pos_t"], d["pos_sy"])), 1)
+            elif state.get("track_loop") is not None and cur_lap_rec is not None:
+                lp_f, lp_x, lp_y = state["track_loop"]
+                frac = max(0.0, min(1.0, (t_now - cur_lap_rec["t0"]) / max(1.0, cur_lap_rec["t1"] - cur_lap_rec["t0"])))
+                mx = round(float(np.interp(frac, lp_f, lp_x)), 1)
+                my = round(float(np.interp(frac, lp_f, lp_y)), 1)
 
         # Zbieramy długie przejazdy do rankingu tempa wyścigowego
         for r in runs:
@@ -2956,9 +2998,15 @@ def build_frame(t_now: float):
         pb_s1, pb_s2, pb_s3, pb_lap = pb_map[d["driver"]]
 
         mx = my = None
-        if d["pos_t"] is not None and not retired:
-            mx = round(float(np.interp(t_now, d["pos_t"], d["pos_sx"])), 1)
-            my = round(float(np.interp(t_now, d["pos_t"], d["pos_sy"])), 1)
+        if not retired:
+            if d["pos_t"] is not None:
+                mx = round(float(np.interp(t_now, d["pos_t"], d["pos_sx"])), 1)
+                my = round(float(np.interp(t_now, d["pos_t"], d["pos_sy"])), 1)
+            elif state.get("track_loop") is not None:
+                lp_f, lp_x, lp_y = state["track_loop"]
+                frac = float(prog % 1.0)
+                mx = round(float(np.interp(frac, lp_f, lp_x)), 1)
+                my = round(float(np.interp(frac, lp_f, lp_y)), 1)
 
         cur_done = last_completed["lap"] if last_completed else 0
         pace_self, pace_ahead = None, None
