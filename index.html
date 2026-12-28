@@ -1,0 +1,1492 @@
+<!DOCTYPE html>
+<html lang="pl" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PITWALL // F1 LIVE & REPLAY</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <style>
+    body { background-color: #09090b; color: #f4f4f5; font-family: ui-sans-serif, system-ui, sans-serif; }
+    .mono-num { font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .car-dot { transition: left 0.45s linear, top 0.45s linear, opacity 0.2s ease; }
+    .rc-scroll::-webkit-scrollbar { width: 5px; }
+    .rc-scroll::-webkit-scrollbar-track { background: transparent; }
+    .rc-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 9999px; }
+  </style>
+</head>
+<body class="p-3 md:p-4" x-data="pitwall()">
+
+  <!-- GÓRNY PASEK STATUSU + STEROWANIE -->
+  <header class="max-w-[1600px] mx-auto mb-3 bg-zinc-900/70 border border-white/10 rounded-xl p-3 backdrop-blur space-y-2.5">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-2.5 h-2.5 rounded-full"
+             :class="!connected ? 'bg-red-500' : (mode === 'live' ? (liveConnected ? 'bg-red-500 animate-pulse' : 'bg-amber-400 animate-pulse') : 'bg-emerald-500 animate-pulse')"></div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-sm font-black tracking-widest uppercase text-white" x-text="session"></h1>
+            <span x-show="mode === 'live'"
+                  class="px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-red-600/25 text-red-400 border border-red-500/40">LIVE SIGNALR</span>
+          </div>
+          <p class="text-[11px] text-zinc-400">
+            Odświeżanie 0.5s • Priorytet: Interwał (INT) • Sektory:
+            <span class="text-purple-400 font-semibold">Rekord sesji</span> /
+            <span class="text-emerald-400 font-semibold">PB</span> /
+            <span class="text-amber-300/90 font-semibold">Wolniej</span>
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-3 mono-num text-xs">
+        <!-- PRZEŁĄCZNIK TRYBU: LIVE / REPLAY -->
+        <div class="flex items-center bg-zinc-950 border border-white/10 rounded-lg p-0.5 font-sans text-[11px] font-bold">
+          <button @click="setMode('replay')"
+                  class="px-2.5 py-1 rounded-md transition flex items-center gap-1.5"
+                  :class="mode === 'replay' ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'">
+            <span>📼 REPLAY</span>
+          </button>
+          <button @click="setMode('live')"
+                  class="px-2.5 py-1 rounded-md transition flex items-center gap-1.5"
+                  :class="mode === 'live' ? 'bg-red-600 text-white' : 'text-zinc-400 hover:text-white'">
+            <span class="w-1.5 h-1.5 rounded-full" :class="mode === 'live' ? 'bg-white animate-pulse' : 'bg-red-500'"></span>
+            <span>LIVE F1</span>
+          </button>
+        </div>
+
+        <div class="bg-zinc-950 border border-white/10 px-3 py-1 rounded-lg">
+          <span class="text-zinc-500 mr-1" x-text="isQuali ? (qualiInfo.segment || 'Q') : (isPractice ? (practiceInfo.label || 'FP') : 'TIME')"></span>
+          <span class="font-bold" :class="isQuali ? 'text-amber-400' : (isPractice ? 'text-cyan-400' : 'text-white')" x-text="raceClock"></span>
+        </div>
+        <div x-show="!isQuali && !isPractice" class="bg-zinc-950 border border-white/10 px-3 py-1 rounded-lg">
+          <span class="text-zinc-500 mr-1">LAP</span>
+          <span class="text-white font-bold" x-text="lap"></span>
+          <span class="text-zinc-500">/</span>
+          <span class="text-zinc-400" x-text="maxLap"></span>
+        </div>
+        <div x-show="isPractice" class="bg-zinc-950 border border-white/10 px-3 py-1 rounded-lg">
+          <span class="text-zinc-500 mr-1">TOR</span>
+          <span class="text-cyan-300 font-bold" x-text="practiceInfo.on_track || 0"></span>
+          <span class="text-zinc-500">/</span>
+          <span class="text-zinc-400" x-text="practiceInfo.total_drivers || drivers.length"></span>
+        </div>
+        <div class="hidden md:flex items-center gap-3 text-zinc-300">
+          <span>🌡️ <b class="text-white" x-text="weather.air + '°C'"></b></span>
+          <span>🛣️ <b class="text-white" x-text="weather.track + '°C'"></b></span>
+          <span x-show="weather.rain" class="text-sky-400 font-bold">🌧️ DESZCZ</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- KONTROLKI ODTWARZANIA (REPLAY) LUB STATUS STRUMIENIA (LIVE) + NARZĘDZIA -->
+    <div class="flex flex-wrap items-center gap-2.5 pt-2 border-t border-white/5">
+
+      <!-- KONTROLKI TYLKO DLA TRYBU REPLAY -->
+      <template x-if="mode === 'replay'">
+        <div class="flex items-center gap-2.5">
+          <button @click="togglePlay()" class="px-3 py-1 rounded-md text-xs font-bold uppercase tracking-wider transition"
+                  :class="playing ? 'bg-red-600 hover:bg-red-500 text-white' : 'bg-emerald-600 hover:bg-emerald-500 text-white'"
+                  x-text="playing ? '⏸ Pauza' : '▶ Start'"></button>
+
+          <div class="flex items-center gap-1 bg-zinc-950 border border-white/10 rounded-md p-0.5 text-[11px] font-bold">
+            <template x-for="s in [1, 2, 5, 10]">
+              <button @click="setSpeed(s)" class="px-2 py-0.5 rounded transition"
+                      :class="speed === s ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'"
+                      x-text="s + 'x'"></button>
+            </template>
+          </div>
+        </div>
+      </template>
+
+      <!-- NARZĘDZIA WYŚCIGOWE -->
+      <button x-show="!isQuali && !isPractice" @click="toggleTool('predictor')"
+              class="px-3 py-1 rounded-md text-xs font-bold border transition flex items-center gap-1.5"
+              :class="activeTool === 'predictor' ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'">
+        <span>⚡ Predictor</span>
+        <span class="text-[10px] uppercase" x-text="activeTool === 'predictor' ? 'ON' : 'OFF'"></span>
+      </button>
+
+      <button x-show="!isQuali && !isPractice" @click="toggleTool('pit')"
+              class="px-3 py-1 rounded-md text-xs font-bold border transition flex items-center gap-1.5"
+              :class="activeTool === 'pit' ? 'bg-sky-500/20 border-sky-500/50 text-sky-300' : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'">
+        <span>🔧 Pit Window</span>
+        <span class="text-[10px] uppercase" x-text="activeTool === 'pit' ? 'ON' : 'OFF'"></span>
+      </button>
+
+      <button x-show="!isQuali && !isPractice" @click="toggleTool('tires')"
+              class="px-3 py-1 rounded-md text-xs font-bold border transition flex items-center gap-1.5"
+              :class="activeTool === 'tires' ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300' : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'">
+        <span>🛞 Opony</span>
+        <span class="text-[10px] uppercase" x-text="activeTool === 'tires' ? 'ON' : 'OFF'"></span>
+      </button>
+
+      <!-- NARZĘDZIA KWALIFIKACYJNE -->
+      <button x-show="isQuali" @click="toggleTool('q_compare')"
+              class="px-3 py-1 rounded-md text-xs font-bold border transition flex items-center gap-1.5"
+              :class="activeTool === 'q_compare' ? 'bg-purple-500/20 border-purple-500/50 text-purple-300' : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'">
+        <span>⏱️ Porównaj sektory</span>
+        <span class="text-[10px] uppercase" x-text="activeTool === 'q_compare' ? 'ON' : 'OFF'"></span>
+      </button>
+
+      <button x-show="isQuali" @click="toggleTool('q_traffic')"
+              class="px-3 py-1 rounded-md text-xs font-bold border transition flex items-center gap-1.5"
+              :class="activeTool === 'q_traffic' ? 'bg-rose-500/20 border-rose-500/50 text-rose-300' : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'">
+        <span>🚦 Ruch na torze</span>
+        <span class="text-[10px] uppercase" x-text="activeTool === 'q_traffic' ? 'ON' : 'OFF'"></span>
+      </button>
+
+      <!-- NARZĘDZIA TRENINGOWE (FP1–FP3) -->
+      <button x-show="isPractice" @click="toggleTool('p_longrun')"
+              class="px-3 py-1 rounded-md text-xs font-bold border transition flex items-center gap-1.5"
+              :class="activeTool === 'p_longrun' ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300' : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'">
+        <span>🏃 Tempo wyścigowe</span>
+        <span class="text-[10px] uppercase" x-text="activeTool === 'p_longrun' ? 'ON' : 'OFF'"></span>
+      </button>
+
+      <button x-show="isPractice" @click="toggleTool('p_stints')"
+              class="px-3 py-1 rounded-md text-xs font-bold border transition flex items-center gap-1.5"
+              :class="activeTool === 'p_stints' ? 'bg-sky-500/20 border-sky-500/50 text-sky-300' : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'">
+        <span>📋 Programy / Stinty</span>
+        <span class="text-[10px] uppercase" x-text="activeTool === 'p_stints' ? 'ON' : 'OFF'"></span>
+      </button>
+
+      <button x-show="isPractice" @click="toggleTool('p_compare')"
+              class="px-3 py-1 rounded-md text-xs font-bold border transition flex items-center gap-1.5"
+              :class="activeTool === 'p_compare' ? 'bg-purple-500/20 border-purple-500/50 text-purple-300' : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'">
+        <span>⏱️ Porównaj sektory</span>
+        <span class="text-[10px] uppercase" x-text="activeTool === 'p_compare' ? 'ON' : 'OFF'"></span>
+      </button>
+
+      <button x-show="isPractice" @click="toggleTool('p_traffic')"
+              class="px-3 py-1 rounded-md text-xs font-bold border transition flex items-center gap-1.5"
+              :class="activeTool === 'p_traffic' ? 'bg-rose-500/20 border-rose-500/50 text-rose-300' : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'">
+        <span>🚦 Ruch na torze</span>
+        <span class="text-[10px] uppercase" x-text="activeTool === 'p_traffic' ? 'ON' : 'OFF'"></span>
+      </button>
+
+      <!-- SUWAK CZASU (REPLAY) -->
+      <input x-show="mode === 'replay'" type="range" :min="tStart" :max="tEnd" step="1" :value="tNow"
+             @input="seek($event.target.value)"
+             class="flex-grow h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-red-500">
+
+      <!-- PASEK STATUSU STRUMIENIA (LIVE) -->
+      <div x-show="mode === 'live'" class="flex-grow flex items-center justify-between gap-2 bg-zinc-950 border border-white/10 rounded-md px-3 py-1 text-xs">
+        <div class="flex items-center gap-2 truncate">
+          <span class="w-2 h-2 rounded-full shrink-0"
+                :class="liveConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400 animate-pulse'"></span>
+          <span class="text-zinc-200 truncate" x-text="liveStatus || 'Łączenie z F1 SignalR...'"></span>
+        </div>
+        <button @click="reconnectLive()"
+                class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] font-bold text-white shrink-0 transition">
+          ↻ Połącz ponownie
+        </button>
+      </div>
+    </div>
+
+    <!-- SELEKTOR WYŚCIGU (TYLKO DLA TRYBU REPLAY) -->
+    <div x-show="mode === 'replay'" class="flex flex-wrap items-center gap-2 pt-2 border-t border-white/5 text-xs">
+      <span class="text-[10px] uppercase tracking-widest text-zinc-500 font-bold">🏁 Sesja:</span>
+
+      <!-- Sezon -->
+      <select x-model.number="selYear" @change="fetchSchedule(selYear)" :disabled="replayLoading"
+              class="bg-zinc-950 border border-white/10 rounded-md px-2 py-1 text-xs font-bold text-white focus:outline-none focus:border-white/30">
+        <template x-for="y in [2026, 2025, 2024, 2023, 2022]" :key="y">
+          <option :value="y" x-text="y"></option>
+        </template>
+      </select>
+
+      <!-- Grand Prix -->
+      <select x-model="selGp" :disabled="replayLoading || scheduleLoading"
+              class="bg-zinc-950 border border-white/10 rounded-md px-2.5 py-1 text-xs font-bold text-white max-w-[260px] focus:outline-none focus:border-white/30">
+        <template x-if="scheduleLoading">
+          <option value="">Ładowanie kalendarza...</option>
+        </template>
+        <template x-for="ev in scheduleEvents" :key="ev.round + '-' + ev.name">
+          <option :value="ev.name" x-text="'R' + ev.round + ' • ' + ev.name"></option>
+        </template>
+      </select>
+
+      <!-- Typ sesji -->
+      <select x-model="selSession" :disabled="replayLoading"
+              class="bg-zinc-950 border border-white/10 rounded-md px-2 py-1 text-xs font-bold text-white focus:outline-none focus:border-white/30">
+        <option value="R">Wyścig (R)</option>
+        <option value="S">Sprint (S)</option>
+        <option value="Q">Kwalifikacje (Q)</option>
+        <option value="SQ">Sprint Quali (SQ)</option>
+        <option value="FP1">Trening 1 (FP1)</option>
+        <option value="FP2">Trening 2 (FP2)</option>
+        <option value="FP3">Trening 3 (FP3)</option>
+      </select>
+
+      <!-- Przycisk Załaduj -->
+      <button @click="loadSelectedSession()"
+              :disabled="replayLoading || !selGp"
+              class="px-3 py-1 rounded-md text-xs font-bold uppercase tracking-wider transition flex items-center gap-1.5"
+              :class="replayLoading ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 cursor-wait' : 'bg-white text-black hover:bg-zinc-200 disabled:opacity-40'">
+        <span x-show="replayLoading" class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+        <span x-text="replayLoading ? 'Pobieranie z FastF1...' : 'Załaduj'"></span>
+      </button>
+
+      <!-- Komunikat błędu -->
+      <span x-show="replayError" class="text-[11px] text-red-400 bg-red-500/10 border border-red-500/30 px-2 py-0.5 rounded-md truncate max-w-md"
+            x-text="replayError"></span>
+    </div>
+  </header>
+
+  <!-- GŁÓWNY UKŁAD 2-KOLUMNOWY (BENTO GRID) -->
+  <div class="max-w-[1600px] mx-auto grid grid-cols-1 xl:grid-cols-12 gap-3 items-start">
+
+    <!-- LEWA KOLUMNA: NARZĘDZIA + TABELA -->
+    <div class="xl:col-span-8 space-y-3">
+
+      <!-- PASEK 1: CATCH PREDICTOR -->
+      <section x-show="activeTool === 'predictor'" x-transition
+               class="bg-zinc-900/90 border border-amber-500/30 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-lg">
+        <div class="flex items-center gap-2">
+          <span class="text-[10px] uppercase tracking-widest text-amber-400 font-bold">Analiza:</span>
+          <div class="flex items-center bg-zinc-950 border border-white/10 rounded-lg overflow-hidden mono-num">
+            <button @click="changePair(-1)" class="px-2 py-1 hover:bg-white/10 text-zinc-400 hover:text-white">◀</button>
+            <span class="px-2.5 py-1 font-bold text-white" x-text="'P' + pairPos + ' vs P' + (pairPos + 1)"></span>
+            <button @click="changePair(1)" class="px-2 py-1 hover:bg-white/10 text-zinc-400 hover:text-white">▶</button>
+          </div>
+          <span class="text-[11px] text-zinc-500 hidden sm:inline">(lub kliknij wiersz)</span>
+        </div>
+
+        <template x-if="prediction()">
+          <div class="flex flex-wrap items-center gap-4 mono-num">
+            <div class="flex items-center gap-1.5">
+              <span class="font-bold text-white" x-text="prediction().ahead"></span>
+              <span class="text-zinc-500">vs</span>
+              <span class="font-bold text-white" x-text="prediction().chaser"></span>
+              <span class="text-zinc-400 ml-1" x-text="'(' + prediction().intStr + ')'"></span>
+            </div>
+            <div class="px-2.5 py-1 rounded-md font-sans font-bold text-xs"
+                 :class="prediction().badgeClass"
+                 x-text="prediction().text"></div>
+          </div>
+        </template>
+      </section>
+
+      <!-- PASEK 2: PIT WINDOW SIMULATOR -->
+      <section x-show="activeTool === 'pit'" x-transition
+               class="bg-zinc-900/90 border border-sky-500/30 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-lg">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <span class="text-[10px] uppercase tracking-widest text-sky-400 font-bold">Pit Window:</span>
+          <span class="px-2 py-0.5 rounded bg-zinc-950 border border-white/10 font-bold text-white mono-num"
+                x-text="pitForecast() ? ('P' + pitForecast().curPos + ' ' + pitForecast().driver) : 'Kliknij kierowcę'"></span>
+
+          <div class="flex items-center gap-1 bg-zinc-950 border border-white/10 rounded-md p-0.5 text-[11px] font-bold">
+            <button @click="pitLoss = pitLossGreen" class="px-2 py-0.5 rounded transition"
+                    :class="pitLoss === pitLossGreen ? 'bg-emerald-600 text-white' : 'text-zinc-400 hover:text-white'"
+                    x-text="'Zielona (' + pitLossGreen.toFixed(1) + 's)'"></button>
+            <button @click="pitLoss = pitLossSc" class="px-2 py-0.5 rounded transition"
+                    :class="pitLoss === pitLossSc ? 'bg-amber-500 text-black' : 'text-zinc-400 hover:text-white'"
+                    x-text="'SC / VSC (' + pitLossSc.toFixed(1) + 's)'"></button>
+          </div>
+
+          <div class="flex items-center bg-zinc-950 border border-white/10 rounded-md overflow-hidden mono-num text-[11px]">
+            <button @click="pitLoss = Math.max(5, +(pitLoss - 0.5).toFixed(1))" class="px-2 py-0.5 hover:bg-white/10 text-zinc-400 hover:text-white">−</button>
+            <span class="px-2 py-0.5 font-bold text-sky-300" x-text="pitLoss.toFixed(1) + 's'"></span>
+            <button @click="pitLoss = Math.min(40, +(pitLoss + 0.5).toFixed(1))" class="px-2 py-0.5 hover:bg-white/10 text-zinc-400 hover:text-white">+</button>
+          </div>
+        </div>
+
+        <template x-if="pitForecast()">
+          <div class="flex flex-wrap items-center gap-3 mono-num">
+            <span class="text-zinc-300">
+              Wyjazd: <b class="text-sky-400 text-sm" x-text="'P' + pitForecast().newPos"></b>
+              <span class="text-zinc-400 ml-1" x-text="pitForecast().context"></span>
+            </span>
+            <span class="px-2.5 py-1 rounded-md font-sans font-bold text-xs"
+                  :class="pitForecast().badgeClass"
+                  x-text="pitForecast().status"></span>
+          </div>
+        </template>
+      </section>
+
+      <!-- PASEK 3: ZARZĄDZANIE OPONAMI (TYRE DEG + HISTORIA STINTÓW) -->
+      <section x-show="activeTool === 'tires'" x-transition
+               class="bg-zinc-900/90 border border-emerald-500/30 rounded-xl px-3.5 py-2.5 space-y-2 text-xs shadow-lg">
+        <div class="flex flex-wrap items-center justify-between gap-2.5">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <span class="text-[10px] uppercase tracking-widest text-emerald-400 font-bold">Opony:</span>
+            <span class="px-2 py-0.5 rounded bg-zinc-950 border border-white/10 font-bold text-white mono-num"
+                  x-text="tyreAnalysis() ? ('P' + tyreAnalysis().pos + ' ' + tyreAnalysis().driver) : 'Kliknij kierowcę'"></span>
+
+            <!-- Wybór bazy porównania -->
+            <div class="flex items-center gap-1 bg-zinc-950 border border-white/10 rounded-md p-0.5 text-[11px] font-bold">
+              <button @click="tyreRef = 'top3'" class="px-2 py-0.5 rounded transition"
+                      :class="tyreRef === 'top3' ? 'bg-emerald-600 text-white' : 'text-zinc-400 hover:text-white'">vs Śr. Top 3</button>
+              <button @click="tyreRef = 'best'" class="px-2 py-0.5 rounded transition"
+                      :class="tyreRef === 'best' ? 'bg-emerald-600 text-white' : 'text-zinc-400 hover:text-white'">vs Najlepsze okr.</button>
+            </div>
+          </div>
+
+          <template x-if="tyreAnalysis()">
+            <div class="flex flex-wrap items-center gap-3 mono-num">
+              <span class="text-zinc-400">
+                Tempo: <b class="text-white" x-text="tyreAnalysis().curPace"></b>
+                <span class="mx-1 text-zinc-600">|</span>
+                <span x-text="tyreRef === 'top3' ? 'Top 3:' : 'Best:'"></span>
+                <b class="text-zinc-200" x-text="tyreAnalysis().refPace"></b>
+              </span>
+              <span class="px-2.5 py-1 rounded-md font-sans font-bold text-xs"
+                    :class="tyreAnalysis().badgeClass"
+                    x-text="tyreAnalysis().status"></span>
+            </div>
+          </template>
+        </div>
+
+        <!-- Historia stintów (poprzednie + aktualny komplet) -->
+        <template x-if="tyreAnalysis() && tyreAnalysis().stints.length">
+          <div class="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-white/5 text-[11px]">
+            <span class="text-[10px] uppercase tracking-widest text-zinc-500 font-bold mr-1">Stinty:</span>
+            <template x-for="(st, idx) in tyreAnalysis().stints" :key="idx">
+              <div class="flex items-center gap-1.5">
+                <span x-show="idx > 0" class="text-zinc-600">→</span>
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border mono-num"
+                      :class="[tireClass(st.compound), st.current ? 'ring-1 ring-white/50' : 'opacity-75']">
+                  <span x-text="st.compound"></span>
+                  <span class="text-zinc-300 font-normal" x-text="st.laps + 'L'"></span>
+                  <span x-show="st.current" class="text-[9px] text-white font-sans uppercase ml-0.5">(teraz)</span>
+                </span>
+              </div>
+            </template>
+          </div>
+        </template>
+      </section>
+
+      <!-- PASEK KWALIFIKACJI: PROGNOZA CUT-OFF / POLE + LIVE KOREKTA + SKOK Q1/Q2/Q3 -->
+      <section x-show="isQuali" x-transition
+               class="bg-zinc-900/90 border border-red-500/30 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs shadow-lg">
+        <div class="flex flex-wrap items-center gap-2.5 mono-num">
+          <!-- Przyciski szybkiego skoku Q1/Q2/Q3 w trybie REPLAY -->
+          <template x-if="mode === 'replay' && qualiInfo.segments && qualiInfo.segments.length > 1">
+            <div class="flex items-center gap-0.5 bg-zinc-950 border border-white/10 rounded-md p-0.5">
+              <template x-for="seg in qualiInfo.segments" :key="seg.name">
+                <button @click="seek(seg.t_start)"
+                        class="px-2 py-0.5 rounded text-[11px] font-black uppercase transition"
+                        :class="qualiInfo.segment === seg.name ? 'bg-red-600 text-white' : 'text-zinc-400 hover:text-white hover:bg-white/10'"
+                        x-text="seg.name"></button>
+              </template>
+            </div>
+          </template>
+          <span x-show="mode !== 'replay' || !qualiInfo.segments || qualiInfo.segments.length <= 1"
+                class="px-2 py-0.5 rounded bg-red-600/25 border border-red-500/40 text-red-300 font-black uppercase text-[11px]"
+                x-text="qualiInfo.segment || 'Q1'"></span>
+          <span x-show="qualiInfo.phase_note"
+                class="px-2 py-0.5 rounded text-[10px] font-sans font-bold border"
+                :class="qualiInfo.phase === 'paused' ? 'bg-red-600/25 border-red-500/50 text-red-300 animate-pulse' : 'bg-zinc-800 border-white/15 text-zinc-200'"
+                x-text="qualiInfo.phase_note"></span>
+          <span class="text-zinc-400">
+            <span x-text="qualiInfo.cutoff > 1 ? ('Linia P' + qualiInfo.cutoff + ' teraz:') : 'Aktualne POLE:'"></span>
+            <b class="text-white ml-1" x-text="qualiInfo.bubble_now || '-'"></b>
+          </span>
+          <span class="text-zinc-600">|</span>
+          <span class="text-amber-300 font-bold">
+            🎯 <span x-text="qualiInfo.cutoff > 1 ? 'Prognoza awansu:' : 'Prognoza POLE:'"></span>
+            <span class="text-white bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 rounded ml-1"
+                  x-text="'~' + (qualiInfo.target_time || '-')"></span>
+          </span>
+          <span x-show="qualiInfo.cutoff === 1 && qualiInfo.teor_best && qualiInfo.teor_best !== '-'"
+                class="text-[11px] text-purple-300">
+            (Teor: <b x-text="qualiInfo.teor_best"></b>)
+          </span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-[11px]">
+          <span x-show="qualiInfo.live_corr"
+                class="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold animate-pulse mono-num"
+                x-text="qualiInfo.live_corr"></span>
+          <span class="text-zinc-500" x-text="qualiInfo.target_source"></span>
+        </div>
+      </section>
+
+      <!-- NARZĘDZIE QUALI 1: PORÓWNANIE SEKTORÓW -->
+      <section x-show="isQuali && activeTool === 'q_compare'" x-transition
+               class="bg-zinc-900/90 border border-purple-500/30 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-lg">
+        <div class="flex items-center gap-2">
+          <span class="text-[10px] uppercase tracking-widest text-purple-400 font-bold">Sektory:</span>
+          <span class="text-[11px] text-zinc-400">(kliknij 2 kierowców w tabeli)</span>
+        </div>
+        <template x-if="qualiCompare()">
+          <div class="flex flex-wrap items-center gap-3 mono-num">
+            <span class="font-bold text-white" x-text="qualiCompare().a + ' vs ' + qualiCompare().b"></span>
+            <span class="px-2 py-0.5 rounded bg-zinc-950 border border-white/10">
+              S1: <b :class="qualiCompare().s1Class" x-text="qualiCompare().s1Diff"></b>
+            </span>
+            <span class="px-2 py-0.5 rounded bg-zinc-950 border border-white/10">
+              S2: <b :class="qualiCompare().s2Class" x-text="qualiCompare().s2Diff"></b>
+            </span>
+            <span class="px-2 py-0.5 rounded bg-zinc-950 border border-white/10">
+              S3: <b :class="qualiCompare().s3Class" x-text="qualiCompare().s3Diff"></b>
+            </span>
+            <span class="px-2 py-0.5 rounded bg-purple-500/20 border border-purple-500/40 text-purple-200 font-bold"
+                  x-text="'Δ ' + qualiCompare().lapDiff"></span>
+          </div>
+        </template>
+      </section>
+
+      <!-- NARZĘDZIE QUALI 2: RUCH NA TORZE -->
+      <section x-show="isQuali && activeTool === 'q_traffic'" x-transition
+               class="bg-zinc-900/90 border border-rose-500/30 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-lg">
+        <span class="text-[10px] uppercase tracking-widest text-rose-400 font-bold">🚦 Ruch na torze (mapa wyróżnia Flying Laps):</span>
+        <div class="flex items-center gap-3 mono-num">
+          <span class="px-2 py-0.5 rounded bg-red-500/20 border border-red-500/40 text-red-300 font-bold"
+                x-text="'🔥 FLYING: ' + (qualiInfo.traffic ? qualiInfo.traffic.flying : 0)"></span>
+          <span class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold"
+                x-text="'🟡 OUT/IN: ' + (qualiInfo.traffic ? qualiInfo.traffic.out_in : 0)"></span>
+          <span class="px-2 py-0.5 rounded bg-zinc-800 border border-white/10 text-zinc-300 font-bold"
+                x-text="'🅿️ PIT: ' + (qualiInfo.traffic ? qualiInfo.traffic.pit : 0)"></span>
+        </div>
+      </section>
+
+      <!-- PASEK TRENINGU (FP1–FP3): PODSUMOWANIE SESJI -->
+      <section x-show="isPractice" x-transition
+               class="bg-zinc-900/90 border border-cyan-500/30 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs shadow-lg">
+        <div class="flex flex-wrap items-center gap-2.5 mono-num">
+          <span class="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 font-black uppercase text-[11px]"
+                x-text="practiceInfo.label || 'FP'"></span>
+          <span class="text-zinc-400">
+            Najszybszy:
+            <b class="text-white ml-1" x-text="practiceInfo.leader || '-'"></b>
+            <b class="text-cyan-300 ml-1" x-text="practiceInfo.leader_time || '-'"></b>
+          </span>
+          <span x-show="practiceInfo.leader_tire && practiceInfo.leader_tire !== 'UNKNOWN'"
+                class="inline-flex items-center px-1.5 py-0.2 rounded-full text-[10px] font-bold border"
+                :class="tireClass(practiceInfo.leader_tire || '')"
+                x-text="(practiceInfo.leader_tire || '').charAt(0)"></span>
+          <span x-show="practiceInfo.teor_best && practiceInfo.teor_best !== '-'" class="text-zinc-600">|</span>
+          <span x-show="practiceInfo.teor_best && practiceInfo.teor_best !== '-'" class="text-[11px] text-purple-300">
+            Teor. Best: <b x-text="practiceInfo.teor_best"></b>
+          </span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-[11px] mono-num">
+          <span class="px-2 py-0.5 rounded bg-red-500/15 border border-red-500/30 text-red-300 font-bold"
+                x-text="'🔥 ' + (practiceInfo.traffic ? practiceInfo.traffic.flying : 0)"></span>
+          <span class="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-bold"
+                x-text="'🏃 ' + (practiceInfo.traffic ? practiceInfo.traffic.long_run : 0)"></span>
+          <span class="px-2 py-0.5 rounded bg-zinc-800 border border-white/10 text-zinc-300 font-bold"
+                x-text="'🅿️ ' + (practiceInfo.traffic ? practiceInfo.traffic.pit : 0)"></span>
+        </div>
+      </section>
+
+      <!-- NARZĘDZIE TRENING 1: ANALIZA TEMPA WYŚCIGOWEGO (LONG RUNS) -->
+      <section x-show="isPractice && activeTool === 'p_longrun'" x-transition
+               class="bg-zinc-900/90 border border-cyan-500/30 rounded-xl px-3.5 py-2.5 space-y-2.5 text-xs shadow-lg">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="text-[10px] uppercase tracking-widest text-cyan-400 font-bold">🏃 Tempo wyścigowe (Long Runs ≥4 czyste okr.)</span>
+          </div>
+          <!-- Filtr mieszanki -->
+          <div class="flex flex-wrap items-center gap-1 bg-zinc-950 border border-white/10 rounded-md p-0.5 text-[10px] font-bold">
+            <template x-for="c in ['ALL', 'SOFT', 'MEDIUM', 'HARD', 'INTER']" :key="'lr-' + c">
+              <button @click="longRunCompound = c"
+                      class="px-2 py-0.5 rounded transition"
+                      :class="longRunCompound === c ? 'bg-cyan-600 text-white' : 'text-zinc-400 hover:text-white'"
+                      x-text="c === 'ALL' ? 'Wszystkie' : c"></button>
+            </template>
+          </div>
+        </div>
+
+        <template x-if="filteredLongRuns().length === 0">
+          <p class="text-[11px] text-zinc-400 py-2">
+            Brak wykrytych długich przejazdów (min. 4 czyste okrążenia w jednym stincie) dla wybranej mieszanki do tego momentu sesji.
+          </p>
+        </template>
+
+        <template x-if="filteredLongRuns().length > 0">
+          <div class="overflow-x-auto max-h-[220px] rc-scroll">
+            <table class="w-full text-left border-collapse mono-num text-[11px]">
+              <thead>
+                <tr class="border-b border-white/10 text-[9px] uppercase tracking-widest text-zinc-500">
+                  <th class="py-1 px-2">#</th>
+                  <th class="py-1 px-2">Kierowca</th>
+                  <th class="py-1 px-2">Opona / Okr.</th>
+                  <th class="py-1 px-2 text-right">Śr. tempo</th>
+                  <th class="py-1 px-2 text-right">Δ do P1</th>
+                  <th class="py-1 px-2 text-right">Trend (deg)</th>
+                  <th class="py-1 px-2 text-right">Best w stincie</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-white/5">
+                <template x-for="(lr, idx) in filteredLongRuns()" :key="lr.driver + '-' + lr.run_num">
+                  <tr @click="practiceDriver = lr.driver"
+                      class="hover:bg-white/[0.05] cursor-pointer transition-colors"
+                      :class="practiceDriver === lr.driver ? 'bg-cyan-500/15' : ''">
+                    <td class="py-1 px-2 text-zinc-500 font-bold" x-text="idx + 1"></td>
+                    <td class="py-1 px-2 font-bold text-white flex items-center gap-1.5">
+                      <span class="w-1 h-3 rounded-full" :style="'background-color:' + lr.color"></span>
+                      <span x-text="lr.driver"></span>
+                      <span x-show="lr.active" class="text-[8px] px-1 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-sans animate-pulse">LIVE</span>
+                    </td>
+                    <td class="py-1 px-2">
+                      <span class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[9px] font-bold border" :class="tireClass(lr.compound)">
+                        <span x-text="lr.compound.charAt(0)"></span>
+                        <span class="text-zinc-300 font-normal" x-text="lr.clean_laps + 'L'"></span>
+                      </span>
+                    </td>
+                    <td class="py-1 px-2 text-right font-bold text-white" x-text="lr.avg_pace"></td>
+                    <td class="py-1 px-2 text-right"
+                        :class="idx === 0 ? 'text-cyan-400 font-bold' : 'text-zinc-300'"
+                        x-text="lr.deltaStr"></td>
+                    <td class="py-1 px-2 text-right font-bold"
+                        :class="degSlopeClass(lr.deg_slope)"
+                        x-text="fmtDegSlope(lr.deg_slope)"></td>
+                    <td class="py-1 px-2 text-right text-zinc-400" x-text="lr.best_lap"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </template>
+      </section>
+
+      <!-- NARZĘDZIE TRENING 2: PROGRAMY I STINTY KIEROWCY -->
+      <section x-show="isPractice && activeTool === 'p_stints'" x-transition
+               class="bg-zinc-900/90 border border-sky-500/30 rounded-xl px-3.5 py-2.5 space-y-2 text-xs shadow-lg">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[10px] uppercase tracking-widest text-sky-400 font-bold">📋 Programy / Stinty:</span>
+            <span class="px-2 py-0.5 rounded bg-zinc-950 border border-white/10 font-bold text-white mono-num"
+                  x-text="practiceStintView() ? ('P' + practiceStintView().pos + ' ' + practiceStintView().driver + ' (' + practiceStintView().laps_done + ' okr.)') : 'Kliknij kierowcę'"></span>
+          </div>
+
+          <template x-if="practiceStintView()">
+            <div class="flex flex-wrap items-center gap-3 mono-num text-[11px]">
+              <span class="text-zinc-400">Best: <b class="text-white" x-text="practiceStintView().lap"></b></span>
+              <span x-show="practiceStintView().ideal_lap && practiceStintView().ideal_lap !== '-'" class="text-purple-300">
+                Teor: <b x-text="practiceStintView().ideal_lap"></b>
+                <span x-show="practiceStintView().potential_gain !== null && practiceStintView().potential_gain > 0.005"
+                      class="text-zinc-400 ml-1"
+                      x-text="'(zapas -' + practiceStintView().potential_gain.toFixed(3) + 's)'"></span>
+              </span>
+            </div>
+          </template>
+        </div>
+
+        <template x-if="practiceStintView() && practiceStintView().runs.length">
+          <div class="flex flex-wrap gap-1.5 pt-1.5 border-t border-white/5 text-[11px] mono-num">
+            <template x-for="r in practiceStintView().runs" :key="'prun-' + r.run_num">
+              <div class="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-zinc-950/90 border"
+                   :class="r.current ? 'border-sky-400/50 ring-1 ring-sky-400/30' : 'border-white/10'">
+                <span class="text-[10px] text-zinc-500 font-bold" x-text="'#' + r.run_num"></span>
+                <span class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[9px] font-bold border" :class="tireClass(r.compound)">
+                  <span x-text="r.compound.charAt(0)"></span>
+                  <span class="text-zinc-300 font-normal" x-text="r.total_laps + 'L'"></span>
+                </span>
+                <span class="text-[9px] px-1.5 py-0.2 rounded font-sans font-bold uppercase"
+                      :class="runTypeClass(r.run_type)"
+                      x-text="runTypeLabel(r.run_type)"></span>
+                <span x-show="r.run_type === 'long_run' && r.avg_pace !== '-'" class="text-cyan-300 font-bold"
+                      x-text="'Śr. ' + r.avg_pace"></span>
+                <span x-show="r.run_type === 'short_run' && r.best_lap !== '-'" class="text-zinc-200"
+                      x-text="r.best_lap"></span>
+                <span x-show="r.deg_slope !== null && r.deg_slope !== undefined"
+                      class="text-[10px] font-bold"
+                      :class="degSlopeClass(r.deg_slope)"
+                      x-text="fmtDegSlope(r.deg_slope)"></span>
+              </div>
+            </template>
+          </div>
+        </template>
+        <template x-if="practiceStintView() && practiceStintView().runs.length === 0">
+          <p class="text-[11px] text-zinc-500 pt-1">Kierowca nie wyjechał jeszcze na tor.</p>
+        </template>
+      </section>
+
+      <!-- NARZĘDZIE TRENING 3: PORÓWNANIE SEKTORÓW I TEOR. BEST -->
+      <section x-show="isPractice && activeTool === 'p_compare'" x-transition
+               class="bg-zinc-900/90 border border-purple-500/30 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-lg">
+        <div class="flex items-center gap-2">
+          <span class="text-[10px] uppercase tracking-widest text-purple-400 font-bold">Sektory:</span>
+          <span class="text-[11px] text-zinc-400">(kliknij 2 kierowców w tabeli)</span>
+        </div>
+        <template x-if="qualiCompare()">
+          <div class="flex flex-wrap items-center gap-2.5 mono-num">
+            <span class="font-bold text-white" x-text="qualiCompare().a + ' vs ' + qualiCompare().b"></span>
+            <span class="px-2 py-0.5 rounded bg-zinc-950 border border-white/10">
+              S1: <b :class="qualiCompare().s1Class" x-text="qualiCompare().s1Diff"></b>
+            </span>
+            <span class="px-2 py-0.5 rounded bg-zinc-950 border border-white/10">
+              S2: <b :class="qualiCompare().s2Class" x-text="qualiCompare().s2Diff"></b>
+            </span>
+            <span class="px-2 py-0.5 rounded bg-zinc-950 border border-white/10">
+              S3: <b :class="qualiCompare().s3Class" x-text="qualiCompare().s3Diff"></b>
+            </span>
+            <span class="px-2 py-0.5 rounded bg-purple-500/20 border border-purple-500/40 text-purple-200 font-bold"
+                  x-text="'Best Δ ' + qualiCompare().lapDiff"></span>
+            <span x-show="qualiCompare().idealDiff !== '-'"
+                  class="px-2 py-0.5 rounded bg-zinc-950 border border-purple-500/30 text-purple-300">
+              Teor Δ <b :class="qualiCompare().idealClass" x-text="qualiCompare().idealDiff"></b>
+            </span>
+          </div>
+        </template>
+      </section>
+
+      <!-- NARZĘDZIE TRENING 4: RUCH NA TORZE -->
+      <section x-show="isPractice && activeTool === 'p_traffic'" x-transition
+               class="bg-zinc-900/90 border border-rose-500/30 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-lg">
+        <span class="text-[10px] uppercase tracking-widest text-rose-400 font-bold">🚦 Ruch na torze (mapa wyróżnia szybkie okr. i Long Runy):</span>
+        <div class="flex flex-wrap items-center gap-2 mono-num">
+          <span class="px-2 py-0.5 rounded bg-red-500/20 border border-red-500/40 text-red-300 font-bold"
+                x-text="'🔥 FLYING: ' + (practiceInfo.traffic ? practiceInfo.traffic.flying : 0)"></span>
+          <span class="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 font-bold"
+                x-text="'🏃 LONG RUN: ' + (practiceInfo.traffic ? practiceInfo.traffic.long_run : 0)"></span>
+          <span class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold"
+                x-text="'🟡 OUT/IN: ' + (practiceInfo.traffic ? practiceInfo.traffic.out_in : 0)"></span>
+          <span class="px-2 py-0.5 rounded bg-zinc-800 border border-white/10 text-zinc-300 font-bold"
+                x-text="'🅿️ PIT: ' + (practiceInfo.traffic ? practiceInfo.traffic.pit : 0)"></span>
+        </div>
+      </section>
+
+      <!-- ZAGĘSZCZONA TABELA TIMING TOWER -->
+      <main class="bg-zinc-900/50 border border-white/10 rounded-xl overflow-hidden shadow-2xl">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="border-b border-white/10 text-[10px] uppercase tracking-widest text-zinc-500 bg-zinc-950/60">
+                <th class="py-2 px-2.5 w-10 text-center">Poz</th>
+                <th class="py-2 px-2.5">Kierowca</th>
+                <th class="py-2 px-2.5 text-amber-400" x-text="isQuali ? (qualiInfo.cutoff > 1 ? 'Bubble (P' + qualiInfo.cutoff + ')' : 'Do celu') : (isPractice ? 'Do P1' : 'INT (Do wyżej)')"></th>
+                <th class="py-2 px-2.5" x-text="isQuali ? 'Do P1' : (isPractice ? 'Przebieg' : 'Strata (Lider)')"></th>
+                <th class="py-2 px-2.5 text-center">S1</th>
+                <th class="py-2 px-2.5 text-center">S2</th>
+                <th class="py-2 px-2.5 text-center">S3</th>
+                <th class="py-2 px-2.5 text-right" x-text="(isQuali || isPractice) ? 'Best Lap' : 'Ostatnie okr.'"></th>
+                <th class="py-2 px-2.5 text-center">Opona</th>
+              </tr>
+            </thead>
+            <tbody class="mono-num text-xs divide-y divide-white/5">
+              <template x-if="drivers.length === 0">
+                <tr>
+                  <td colspan="9" class="py-10 text-center font-sans text-zinc-400">
+                    <span x-text="mode === 'live' ? (liveStatus || 'Oczekiwanie na dane ze strumienia F1...') : 'Ładowanie telemetrii...'"></span>
+                  </td>
+                </tr>
+              </template>
+              <template x-for="d in drivers" :key="d.driver">
+                <tr @click="selectRow(d)"
+                    class="hover:bg-white/[0.05] transition-colors cursor-pointer"
+                    :class="[
+                      d.retired ? 'opacity-40' : '',
+                      (activeTool === 'predictor' && (d.pos === pairPos || d.pos === pairPos + 1)) ? 'bg-amber-500/[0.07]' : '',
+                      (activeTool === 'pit' && pitForecast() && d.driver === pitForecast().driver) ? 'bg-sky-500/[0.12]' : '',
+                      (activeTool === 'pit' && pitForecast() && pitForecast().aheadDriver === d.driver) ? 'border-b-2 border-b-sky-400' : '',
+                      (activeTool === 'tires' && tyreAnalysis() && d.driver === tyreAnalysis().driver) ? 'bg-emerald-500/[0.12]' : '',
+                      (isQuali && qualiInfo.cutoff > 1 && d.pos === qualiInfo.cutoff) ? 'border-b-2 border-b-red-500' : '',
+                      (isQuali && qualiInfo.cutoff > 1 && d.pos > qualiInfo.cutoff && !d.elim) ? 'bg-red-500/[0.04]' : '',
+                      ((isQuali && activeTool === 'q_compare' || isPractice && activeTool === 'p_compare') && (d.driver === qCompA || d.driver === qCompB)) ? 'bg-purple-500/[0.12]' : '',
+                      (isPractice && (activeTool === 'p_stints' || activeTool === 'p_longrun') && selectedPracticeDriver() === d.driver) ? 'bg-cyan-500/[0.12]' : ''
+                    ]">
+                  <td class="py-1.5 px-2.5 text-center font-bold text-zinc-400" x-text="d.pos"></td>
+                  <td class="py-1.5 px-2.5 font-bold text-white flex items-center gap-2">
+                    <span class="w-1 h-3.5 rounded-full" :style="'background-color:' + d.color"></span>
+                    <span x-text="d.driver"></span>
+                    <span x-show="!isQuali && !isPractice && d.in_pit" class="text-[9px] bg-amber-500/20 text-amber-400 border border-amber-500/30 px-1 rounded font-sans font-bold">PIT</span>
+                    <span x-show="isQuali && d.q_status"
+                          class="text-[9px] px-1.5 py-0.2 rounded font-sans font-bold border"
+                          :class="qualiStatusClass(d.q_status)"
+                          x-text="d.q_status === 'FLY' ? '🔥 FLY' : d.q_status"></span>
+                    <span x-show="isPractice && d.p_status"
+                          class="text-[9px] px-1.5 py-0.2 rounded font-sans font-bold border"
+                          :class="practiceStatusClass(d.p_status)"
+                          x-text="d.p_status === 'FLY' ? '🔥 FLY' : (d.p_status === 'LONG RUN' ? '🏃 RUN' : d.p_status)"></span>
+                    <span x-show="activeTool === 'pit' && pitForecast() && pitForecast().aheadDriver === d.driver"
+                          class="text-[9px] bg-sky-500/25 text-sky-300 border border-sky-400/50 px-1.5 rounded font-sans font-bold"
+                          x-text="'↳ PIT EXIT ' + (pitForecast() ? pitForecast().driver : '')"></span>
+                  </td>
+                  <td class="py-1.5 px-2.5 font-bold"
+                      :class="isQuali ? (d.int === 'BUBBLE' ? 'text-amber-300 bg-amber-500/15' : (d.int_val < 0 ? 'text-emerald-400' : (d.int_val < 900 ? 'text-red-400' : 'text-zinc-500'))) : (isPractice ? (d.int === 'P1' ? 'text-cyan-400 font-black' : (d.int_val < 0.3 ? 'text-emerald-400 bg-emerald-500/10' : (d.int_val < 900 ? 'text-white' : 'text-zinc-500'))) : (d.pos === 1 ? 'text-zinc-500' : (d.int_val < 1.0 ? 'text-emerald-400 bg-emerald-500/10' : 'text-white')))"
+                      x-text="d.int"></td>
+                  <td class="py-1.5 px-2.5 text-zinc-400" x-text="d.gap"></td>
+                  <td class="py-1.5 px-2.5 text-center" :class="sectorClass(d.s1_c)" x-text="d.s1"></td>
+                  <td class="py-1.5 px-2.5 text-center" :class="sectorClass(d.s2_c)" x-text="d.s2"></td>
+                  <td class="py-1.5 px-2.5 text-center" :class="sectorClass(d.s3_c)" x-text="d.s3"></td>
+                  <td class="py-1.5 px-2.5 text-right" :class="lapClass(d.lap_c)" x-text="d.lap"></td>
+                  <td class="py-1.5 px-2.5 text-center">
+                    <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold border" :class="tireClass(d.tire)">
+                      <span x-text="d.tire.charAt(0)"></span>
+                      <span class="text-zinc-400 font-normal" x-text="((isQuali || isPractice) && d.fresh_tyre) ? 'NEW' : (d.tire_age + 'L')"></span>
+                    </span>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </main>
+    </div>
+
+    <!-- PRAWA KOLUMNA: MAPA TORU + RACE CONTROL -->
+    <aside class="xl:col-span-4 space-y-3 xl:sticky xl:top-3">
+
+      <!-- KARTA 1: STATUS TORU + MAPA TORU (SVG + HTML OVERLAY) -->
+      <section class="bg-zinc-900/60 border border-white/10 rounded-xl p-3 shadow-xl">
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <div class="flex items-center gap-2">
+            <span class="text-[10px] uppercase tracking-widest text-zinc-400 font-bold">🗺️ Mapa toru</span>
+            <button @click="showAllLabels = !showAllLabels"
+                    class="text-[10px] px-1.5 py-0.5 rounded border transition"
+                    :class="showAllLabels ? 'bg-white/10 border-white/30 text-white' : 'bg-zinc-950 border-white/10 text-zinc-500 hover:text-zinc-300'">
+              Etykiety
+            </button>
+            <button x-show="trackSectors" @click="showSectors = !showSectors"
+                    class="text-[10px] px-1.5 py-0.5 rounded border transition"
+                    :class="showSectors ? 'bg-white/10 border-white/30 text-white' : 'bg-zinc-950 border-white/10 text-zinc-500 hover:text-zinc-300'">
+              Sektory
+            </button>
+          </div>
+          <!-- STATUS TORU -->
+          <span class="px-2 py-0.5 rounded-md text-[10px] font-black tracking-wider uppercase border"
+                :class="trackStatusClass(trackStatus.kind)"
+                x-text="trackStatus.label"></span>
+        </div>
+
+        <div class="bg-zinc-950/80 border border-white/5 rounded-lg p-1 flex flex-col items-center justify-center">
+          <div class="relative w-full max-w-[360px] aspect-[320/260] select-none overflow-hidden">
+            <!-- Nitka toru (SVG) -->
+            <svg viewBox="0 0 320 260" class="w-full h-full block">
+              <polyline :points="trackPath" fill="none" stroke="#27272a" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"></polyline>
+              <polyline x-show="!showSectors || !trackSectors" :points="trackPath" fill="none" stroke="#52525b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>
+              <!-- Nakładka sektorów FIA (S1 / S2 / S3) -->
+              <polyline x-show="showSectors && trackSectors" :points="trackSectors ? trackSectors.s1 : ''" fill="none" stroke="#ef4444" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"></polyline>
+              <polyline x-show="showSectors && trackSectors" :points="trackSectors ? trackSectors.s2 : ''" fill="none" stroke="#38bdf8" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"></polyline>
+              <polyline x-show="showSectors && trackSectors" :points="trackSectors ? trackSectors.s3 : ''" fill="none" stroke="#facc15" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"></polyline>
+              <!-- Granice sektorów S1/S2 i S2/S3 -->
+              <circle x-show="showSectors && trackSectors && trackSectors.split1"
+                      :cx="trackSectors && trackSectors.split1 ? trackSectors.split1.x : -20"
+                      :cy="trackSectors && trackSectors.split1 ? trackSectors.split1.y : -20"
+                      r="3.2" fill="#09090b" stroke="#ffffff" stroke-width="1.5"></circle>
+              <circle x-show="showSectors && trackSectors && trackSectors.split2"
+                      :cx="trackSectors && trackSectors.split2 ? trackSectors.split2.x : -20"
+                      :cy="trackSectors && trackSectors.split2 ? trackSectors.split2.y : -20"
+                      r="3.2" fill="#09090b" stroke="#ffffff" stroke-width="1.5"></circle>
+              <circle x-show="startPos"
+                      :cx="startPos ? startPos.x : -20"
+                      :cy="startPos ? startPos.y : -20"
+                      r="4.5" fill="#ffffff" stroke="#ef4444" stroke-width="2"></circle>
+            </svg>
+
+            <!-- Etykiety sektorów S1/S2/S3 (HTML overlay pod warstwą bolidów) -->
+            <template x-for="lbl in (showSectors && trackSectors && trackSectors.labels ? trackSectors.labels : [])" :key="'sec-' + lbl.name">
+              <span class="absolute -translate-x-1/2 -translate-y-1/2 px-1 py-0.2 rounded bg-zinc-950/85 text-[9px] font-black mono-num border pointer-events-none z-[2]"
+                    :style="`left: ${(lbl.x / 320) * 100}%; top: ${(lbl.y / 260) * 100}%; color: ${lbl.color}; border-color: ${lbl.color}66;`"
+                    x-text="lbl.name"></span>
+            </template>
+
+            <!-- Warstwa bolidów (HTML overlay — kropka idealnie na osi toru) -->
+            <template x-for="d in drivers" :key="'map-' + d.driver">
+              <div x-show="d.x !== null && d.y !== null && !d.retired"
+                   @click="selectRow(d)"
+                   class="car-dot absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer"
+                   :style="`left: ${(d.x / 320) * 100}%; top: ${(d.y / 260) * 100}%; opacity: ${mapOpacity(d)}; z-index: ${isMapHighlighted(d) ? 30 : (30 - d.pos)};`">
+                <!-- Kropka bolidu -->
+                <span class="rounded-full border border-zinc-950 block"
+                      :class="isMapHighlighted(d) ? 'w-3 h-3 ring-2 ring-white' : 'w-2.5 h-2.5'"
+                      :style="'background-color:' + d.color"></span>
+                <!-- Etykieta skrótu -->
+                <span x-show="showAllLabels || isMapHighlighted(d) || (activeTool === 'none' && d.pos <= 3)"
+                      class="absolute left-full top-1/2 -translate-y-1/2 ml-1 px-1 rounded bg-zinc-950/85 text-[9px] font-bold text-white leading-tight border border-white/10 pointer-events-none whitespace-nowrap"
+                      x-text="d.driver"></span>
+              </div>
+            </template>
+          </div>
+
+          <!-- Mini legenda sektorów -->
+          <div x-show="showSectors && trackSectors" class="flex items-center justify-center gap-3 pb-1 text-[10px] mono-num text-zinc-400">
+            <span class="flex items-center gap-1"><span class="w-2.5 h-1 rounded-full bg-red-500 inline-block"></span>S1</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-1 rounded-full bg-sky-400 inline-block"></span>S2</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-1 rounded-full bg-yellow-400 inline-block"></span>S3</span>
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-white border border-red-500 inline-block"></span>Start/Meta</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- KARTA 2: BIEŻĄCE PRZEJAZDY NA ŻYWO (KWALIFIKACJE I TRENINGI) -->
+      <section x-show="isQuali || isPractice" x-transition
+               class="bg-zinc-900/60 border border-white/10 rounded-xl p-3 shadow-xl">
+        <div class="flex items-center justify-between mb-2">
+          <div class="flex items-center gap-1.5">
+            <span class="text-[10px] uppercase tracking-widest text-zinc-400 font-bold">⏱️ Bieżące przejazdy</span>
+            <span class="text-[9px] text-zinc-500">(na żywo)</span>
+          </div>
+          <span class="text-[10px] text-zinc-400 mono-num" x-text="liveAttempts.length + ' akt.'"></span>
+        </div>
+
+        <div class="rc-scroll max-h-[240px] overflow-y-auto pr-0.5">
+          <template x-if="liveAttempts.length === 0">
+            <p class="text-[11px] text-zinc-500 py-3 text-center">Brak aktywnych pomiarowych okrążeń na torze.</p>
+          </template>
+          <template x-if="liveAttempts.length > 0">
+            <table class="w-full text-left border-collapse mono-num text-[11px]">
+              <thead>
+                <tr class="border-b border-white/10 text-[9px] uppercase tracking-widest text-zinc-500">
+                  <th class="py-1 px-1.5">Kier.</th>
+                  <th class="py-1 px-1 text-center">S1</th>
+                  <th class="py-1 px-1 text-center">S2</th>
+                  <th class="py-1 px-1 text-center">S3</th>
+                  <th class="py-1 px-1.5 text-right">Czas</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-white/5">
+                <template x-for="a in liveAttempts" :key="'la-' + a.driver">
+                  <tr @click="selectRowByDriver(a.driver)"
+                      class="hover:bg-white/[0.05] cursor-pointer transition-colors"
+                      :class="a.stage === 'FIN' ? 'bg-white/[0.04]' : ''">
+                    <td class="py-1 px-1.5 font-bold text-white flex items-center gap-1.5">
+                      <span class="w-1 h-3 rounded-full shrink-0" :style="'background-color:' + a.color"></span>
+                      <span x-text="a.driver"></span>
+                      <span class="text-[9px]" x-text="a.stage === 'FIN' ? '🏁' : (a.status === 'LONG RUN' ? '🏃' : '🔥')"></span>
+                    </td>
+                    <td class="py-1 px-1 text-center"
+                        :class="a.s1 === '···' ? 'text-zinc-500 animate-pulse' : sectorClass(a.s1_c)"
+                        x-text="a.s1"></td>
+                    <td class="py-1 px-1 text-center"
+                        :class="a.s2 === '···' ? 'text-zinc-500 animate-pulse' : sectorClass(a.s2_c)"
+                        x-text="a.s2"></td>
+                    <td class="py-1 px-1 text-center"
+                        :class="a.s3 === '···' ? 'text-zinc-500 animate-pulse' : sectorClass(a.s3_c)"
+                        x-text="a.s3"></td>
+                    <td class="py-1 px-1.5 text-right font-bold"
+                        :class="a.stage === 'FIN' ? lapClass(a.lap_c) : 'text-zinc-300'"
+                        x-text="a.live_time"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </template>
+        </div>
+      </section>
+
+      <!-- KARTA 3: RACE CONTROL -->
+      <section class="bg-zinc-900/60 border border-white/10 rounded-xl p-3 shadow-xl">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-[10px] uppercase tracking-widest text-zinc-400 font-bold">📡 Race Control</span>
+          <span class="text-[10px] text-zinc-500 mono-num" x-text="rcMessages.length + ' ost.'"></span>
+        </div>
+
+        <div class="rc-scroll max-h-[300px] overflow-y-auto space-y-1.5 pr-1">
+          <template x-if="rcMessages.length === 0">
+            <p class="text-[11px] text-zinc-500 py-4 text-center">Brak komunikatów sędziów w tym momencie wyścigu.</p>
+          </template>
+          <template x-for="(m, idx) in rcMessages" :key="idx">
+            <div class="rounded-lg px-2.5 py-1.5 border text-[11px] leading-snug"
+                 :class="rcCardClass(m.kind)">
+              <div class="flex items-start gap-2">
+                <span x-show="m.lap" class="mono-num text-[10px] font-bold px-1.5 py-0.5 rounded bg-black/30 shrink-0"
+                      x-text="'L' + m.lap"></span>
+                <span class="text-zinc-100" x-text="m.msg"></span>
+              </div>
+            </div>
+          </template>
+        </div>
+      </section>
+
+    </aside>
+  </div>
+
+  <script>
+    function pitwall() {
+      return {
+        ws: null,
+        connected: false,
+        mode: 'replay', // 'replay' | 'live'
+        isQuali: false,
+        isPractice: false,
+        qualiInfo: { segment: 'Q1', cutoff: 15, phase: 'running', phase_note: '', segments: [], bubble_now: '-', target_time: '-', target_source: '', teor_best: '-', live_corr: '', traffic: { flying: 0, out_in: 0, pit: 0 } },
+        practiceInfo: { label: 'FP1', leader: '-', leader_time: '-', leader_tire: 'UNKNOWN', teor_best: '-', on_track: 0, total_drivers: 0, traffic: { flying: 0, long_run: 0, out_in: 0, pit: 0 }, long_runs: [] },
+        practiceDriver: null,
+        longRunCompound: 'ALL',
+        qCompA: null,
+        qCompB: null,
+        liveConnected: false,
+        liveStatus: '',
+        selYear: 2026,
+        selGp: 'Qatar Grand Prix',
+        selSession: 'R',
+        scheduleEvents: [],
+        scheduleLoading: false,
+        replayLoading: false,
+        replayError: '',
+        playing: true,
+        speed: 1,
+        activeTool: 'none', // 'none' | 'predictor' | 'pit' | 'tires'
+        showAllLabels: false,
+        showSectors: false,
+        pairPos: 1,
+        pitDriver: null,
+        tyreDriver: null,
+        tyreRef: 'top3', // 'top3' | 'best' 
+        pitLoss: 23.5,
+        pitLossGreen: 23.5,
+        pitLossSc: 14.5,
+        pitLossInit: false,
+        session: 'Ładowanie telemetrii...',
+        raceClock: '00:00:00',
+        tNow: 0, tStart: 0, tEnd: 100,
+        lap: 0, maxLap: 0,
+        weather: { air: '-', track: '-', rain: false },
+        trackPath: '',
+        trackSectors: null,
+        startPos: null,
+        trackStatus: { label: 'GREEN', kind: 'green' },
+        rcMessages: [],
+        liveAttempts: [],
+        drivers: [],
+
+        init() {
+          this.fetchSchedule(this.selYear);
+          this.connectWs();
+        },
+
+        connectWs() {
+          const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+          this.ws = new WebSocket(`${proto}://${window.location.host}/ws`);
+          this.ws.onopen = () => {
+            this.connected = true;
+            if (this.mode === 'live') this.sendCmd({ mode: 'live' });
+          };
+          this.ws.onclose = () => {
+            this.connected = false;
+            setTimeout(() => this.connectWs(), 2000);
+          };
+          this.ws.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+            const prevMode = this.mode;
+            const prevSession = this.session;
+            this.mode = data.mode || 'replay';
+            const nextQuali = !!data.is_quali;
+            const nextPractice = !!data.is_practice;
+            if (nextQuali !== this.isQuali || nextPractice !== this.isPractice) {
+              this.isQuali = nextQuali;
+              this.isPractice = nextPractice;
+              this.activeTool = 'none';
+              this.qCompA = null;
+              this.qCompB = null;
+              this.practiceDriver = null;
+              this.longRunCompound = 'ALL';
+            }
+            const resetCache = (prevMode !== this.mode) || (prevSession !== data.session);
+            if (data.quali_info) this.qualiInfo = data.quali_info;
+            if (data.practice_info) {
+              this.practiceInfo = resetCache
+                ? data.practice_info
+                : { ...this.practiceInfo, ...data.practice_info };
+            }
+            this.liveConnected = !!data.live_connected;
+            this.liveStatus = data.live_status || '';
+            if (typeof data.replay_loading === 'boolean') this.replayLoading = data.replay_loading;
+            if (typeof data.replay_error === 'string') this.replayError = data.replay_error;
+            this.session = data.session;
+            this.raceClock = data.race_clock;
+            this.tNow = data.t_now;
+            this.tStart = data.t_start;
+            this.tEnd = data.t_end;
+            this.lap = data.lap;
+            this.maxLap = data.max_lap;
+            this.weather = data.weather;
+
+            // Scalanie delta dla ciężkich pól kierowców (tyre_stats, practice_runs)
+            const prevMap = {};
+            if (!resetCache) {
+              for (const oldD of this.drivers) prevMap[oldD.driver] = oldD;
+            }
+            this.drivers = (data.drivers || []).map(d => {
+              const prev = prevMap[d.driver];
+              if (!prev) return d;
+              if (!('tyre_stats' in d) && prev.tyre_stats) d.tyre_stats = prev.tyre_stats;
+              if (!('practice_runs' in d) && prev.practice_runs) d.practice_runs = prev.practice_runs;
+              return d;
+            });
+
+            if ('track_path' in data) this.trackPath = data.track_path || '';
+            if ('track_sectors' in data) this.trackSectors = data.track_sectors || null;
+            if ('start_pos' in data) this.startPos = data.start_pos || null;
+            if (data.track_status) this.trackStatus = data.track_status;
+            if ('rc_messages' in data) this.rcMessages = data.rc_messages || [];
+            this.liveAttempts = data.live_attempts || [];
+            if (data.pit_loss_green) {
+              this.pitLossGreen = data.pit_loss_green;
+              this.pitLossSc = data.pit_loss_sc;
+              if (!this.pitLossInit) {
+                this.pitLoss = this.pitLossGreen;
+                this.pitLossInit = true;
+              }
+            }
+          };
+        },
+
+        async fetchSchedule(year) {
+          this.scheduleLoading = true;
+          this.replayError = '';
+          try {
+            const res = await fetch(`/api/schedule/${year}`);
+            const data = await res.json();
+            this.scheduleEvents = data.events || [];
+            if (this.scheduleEvents.length) {
+              const exists = this.scheduleEvents.some(e => e.name === this.selGp);
+              if (!exists) {
+                this.selGp = this.scheduleEvents[this.scheduleEvents.length - 1].name;
+              }
+            }
+          } catch (e) {
+            this.replayError = 'Nie udało się pobrać kalendarza FastF1.';
+          } finally {
+            this.scheduleLoading = false;
+          }
+        },
+
+        async loadSelectedSession() {
+          if (this.replayLoading || !this.selGp) return;
+          this.replayLoading = true;
+          this.replayError = '';
+          try {
+            const res = await fetch('/api/load_session', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                year: this.selYear,
+                gp: this.selGp,
+                session_type: this.selSession
+              })
+            });
+            const data = await res.json();
+            if (data.ok) {
+              this.pitLossInit = false;
+              this.pitDriver = null;
+              this.tyreDriver = null;
+              this.practiceDriver = null;
+              this.longRunCompound = 'ALL';
+              this.pairPos = 1;
+            } else {
+              this.replayError = data.error || 'Błąd ładowania sesji.';
+            }
+          } catch (e) {
+            this.replayError = 'Błąd połączenia z serwerem.';
+          } finally {
+            this.replayLoading = false;
+          }
+        },
+
+        sendCmd(obj) {
+          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify(obj));
+          }
+        },
+        setMode(m) {
+          if (this.mode === m) return;
+          this.mode = m;
+          this.pitLossInit = false;
+          this.sendCmd({ mode: m });
+        },
+        reconnectLive() {
+          this.sendCmd({ reconnect_live: true });
+        },
+        togglePlay() { this.playing = !this.playing; this.sendCmd({ playing: this.playing }); },
+        setSpeed(s) { this.speed = s; this.sendCmd({ speed: s }); },
+        seek(val) { this.tNow = parseFloat(val); this.sendCmd({ seek: this.tNow }); },
+
+        toggleTool(tool) {
+          this.activeTool = (this.activeTool === tool) ? 'none' : tool;
+        },
+
+        changePair(dir) {
+          const maxPair = Math.max(1, this.drivers.length - 1);
+          this.pairPos = Math.min(maxPair, Math.max(1, this.pairPos + dir));
+        },
+
+        selectRowByDriver(code) {
+          const d = this.drivers.find(x => x.driver === code);
+          if (d) this.selectRow(d);
+        },
+
+        selectRow(d) {
+          if (this.activeTool === 'predictor') {
+            this.pairPos = d.pos === 1 ? 1 : d.pos - 1;
+          } else if (this.activeTool === 'pit') {
+            this.pitDriver = d.driver;
+          } else if (this.activeTool === 'tires') {
+            this.tyreDriver = d.driver;
+          } else if (this.activeTool === 'q_compare' || this.activeTool === 'p_compare') {
+            if (!this.qCompA || (this.qCompA && this.qCompB)) {
+              this.qCompA = d.driver;
+              this.qCompB = null;
+            } else if (d.driver !== this.qCompA) {
+              this.qCompB = d.driver;
+            }
+          } else if (this.activeTool === 'p_stints' || this.activeTool === 'p_longrun') {
+            this.practiceDriver = d.driver;
+          }
+        },
+
+        isMapHighlighted(d) {
+          if (this.activeTool === 'predictor') {
+            return d.pos === this.pairPos || d.pos === this.pairPos + 1;
+          }
+          if (this.activeTool === 'pit') {
+            const pf = this.pitForecast();
+            return pf && (d.driver === pf.driver || d.driver === pf.aheadDriver);
+          }
+          if (this.activeTool === 'tires') {
+            const ta = this.tyreAnalysis();
+            return ta && d.driver === ta.driver;
+          }
+          if ((this.isQuali && this.activeTool === 'q_compare') || (this.isPractice && this.activeTool === 'p_compare')) {
+            return d.driver === this.qCompA || d.driver === this.qCompB;
+          }
+          if (this.isQuali && (this.activeTool === 'q_traffic' || this.activeTool === 'none')) {
+            return d.q_status === 'FLY';
+          }
+          if (this.isPractice) {
+            if (this.activeTool === 'p_stints') {
+              return d.driver === this.selectedPracticeDriver();
+            }
+            if (this.activeTool === 'p_longrun') {
+              if (this.practiceDriver) return d.driver === this.practiceDriver;
+              return d.p_status === 'LONG RUN';
+            }
+            if (this.activeTool === 'p_traffic' || this.activeTool === 'none') {
+              return d.p_status === 'FLY' || d.p_status === 'LONG RUN';
+            }
+          }
+          return false;
+        },
+
+        mapOpacity(d) {
+          if (this.isQuali && this.activeTool === 'q_traffic') {
+            return d.q_status === 'FLY' ? 1 : 0.35;
+          }
+          if (this.isPractice && this.activeTool === 'p_traffic') {
+            return (d.p_status === 'FLY' || d.p_status === 'LONG RUN') ? 1 : 0.35;
+          }
+          if (this.activeTool === 'none') return 1;
+          return this.isMapHighlighted(d) ? 1 : 0.35;
+        },
+
+        trackStatusClass(kind) {
+          if (kind === 'red') return 'bg-red-600/25 text-red-400 border-red-500/50 animate-pulse';
+          if (kind === 'sc') return 'bg-amber-500/25 text-amber-300 border-amber-500/50 animate-pulse';
+          if (kind === 'yellow') return 'bg-yellow-500/20 text-yellow-300 border-yellow-500/40';
+          return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+        },
+
+        rcCardClass(kind) {
+          if (kind === 'deleted') return 'bg-rose-600/20 border-rose-500/50';
+          if (kind === 'red') return 'bg-red-500/15 border-red-500/40';
+          if (kind === 'sc') return 'bg-amber-500/15 border-amber-500/40';
+          if (kind === 'penalty') return 'bg-purple-500/15 border-purple-500/40';
+          if (kind === 'yellow') return 'bg-yellow-500/10 border-yellow-500/30';
+          if (kind === 'green') return 'bg-emerald-500/10 border-emerald-500/25';
+          return 'bg-zinc-950/60 border-white/5';
+        },
+
+        sectorClass(col) {
+          if (col === 'purple') return 'text-purple-400 font-bold';
+          if (col === 'green') return 'text-emerald-400 font-bold';
+          if (col === 'yellow') return 'text-amber-300/90';
+          return 'text-zinc-500';
+        },
+
+        lapClass(col) {
+          if (col === 'purple') return 'text-purple-400 font-bold';
+          if (col === 'green') return 'text-emerald-400 font-bold';
+          if (col === 'yellow') return 'text-zinc-200';
+          return 'text-zinc-500';
+        },
+
+        qualiStatusClass(st) {
+          if (st === 'FLY') return 'bg-red-600/25 text-red-300 border-red-500/50 animate-pulse';
+          if (st === 'OUT LAP' || st === 'IN LAP') return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+          if (st === 'PIT') return 'bg-zinc-800 text-zinc-400 border-white/10';
+          return 'bg-zinc-900 text-zinc-500 border-white/5';
+        },
+
+        practiceStatusClass(st) {
+          if (st === 'FLY') return 'bg-red-600/25 text-red-300 border-red-500/50 animate-pulse';
+          if (st === 'LONG RUN') return 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40';
+          if (st === 'OUT LAP' || st === 'IN LAP') return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+          if (st === 'PIT') return 'bg-zinc-800 text-zinc-400 border-white/10';
+          return 'bg-zinc-900 text-zinc-500 border-white/5';
+        },
+
+        selectedPracticeDriver() {
+          if (this.practiceDriver && this.drivers.some(x => x.driver === this.practiceDriver)) {
+            return this.practiceDriver;
+          }
+          return this.drivers.length ? this.drivers[0].driver : null;
+        },
+
+        practiceStintView() {
+          const code = this.selectedPracticeDriver();
+          if (!code) return null;
+          const drv = this.drivers.find(x => x.driver === code);
+          if (!drv) return null;
+          return {
+            driver: drv.driver,
+            pos: drv.pos,
+            laps_done: drv.laps_done || 0,
+            lap: drv.lap || '-',
+            ideal_lap: drv.ideal_lap || '-',
+            potential_gain: drv.potential_gain,
+            runs: drv.practice_runs || [],
+          };
+        },
+
+        filteredLongRuns() {
+          const all = (this.practiceInfo && this.practiceInfo.long_runs) ? this.practiceInfo.long_runs : [];
+          const filt = this.longRunCompound === 'ALL'
+            ? all
+            : all.filter(r => (r.compound || '').toUpperCase().includes(this.longRunCompound));
+          if (!filt.length) return [];
+          const bestPace = filt[0].avg_pace_val;
+          return filt.map((r, i) => ({
+            ...r,
+            deltaStr: i === 0 ? 'NAJSZYBSZY' : `+${(r.avg_pace_val - bestPace).toFixed(3)}s`,
+          }));
+        },
+
+        runTypeLabel(rt) {
+          if (rt === 'long_run') return 'Long Run';
+          if (rt === 'short_run') return 'Quali Sim';
+          return 'Out / In';
+        },
+
+        runTypeClass(rt) {
+          if (rt === 'long_run') return 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30';
+          if (rt === 'short_run') return 'bg-purple-500/20 text-purple-300 border border-purple-500/30';
+          return 'bg-zinc-800 text-zinc-400 border border-white/10';
+        },
+
+        fmtDegSlope(val) {
+          if (val === null || val === undefined) return '-';
+          const s = val >= 0 ? '+' : '';
+          return `${s}${val.toFixed(3)}s/okr`;
+        },
+
+        degSlopeClass(val) {
+          if (val === null || val === undefined) return 'text-zinc-500';
+          if (val <= 0.03) return 'text-emerald-400';
+          if (val <= 0.10) return 'text-amber-300';
+          return 'text-red-400';
+        },
+
+        qualiCompare() {
+          if (this.drivers.length < 2) return null;
+          const da = this.drivers.find(x => x.driver === this.qCompA) || this.drivers[0];
+          const db = this.drivers.find(x => x.driver === this.qCompB) || (this.drivers[1] || this.drivers[0]);
+          if (!da || !db) return null;
+
+          const fmtD = (va, vb) => {
+            if (va === null || va === undefined || vb === null || vb === undefined) return { txt: '-', cls: 'text-zinc-500' };
+            const d = va - vb;
+            const s = d >= 0 ? '+' : '';
+            return { txt: `${s}${d.toFixed(3)}s`, cls: d < 0 ? 'text-emerald-400' : (d > 0 ? 'text-red-400' : 'text-zinc-300') };
+          };
+          const s1 = fmtD(da.s1_val, db.s1_val);
+          const s2 = fmtD(da.s2_val, db.s2_val);
+          const s3 = fmtD(da.s3_val, db.s3_val);
+          const lp = fmtD(da.lap_val, db.lap_val);
+          const id = fmtD(da.ideal_lap_val, db.ideal_lap_val);
+          return {
+            a: da.driver, b: db.driver,
+            s1Diff: s1.txt, s1Class: s1.cls,
+            s2Diff: s2.txt, s2Class: s2.cls,
+            s3Diff: s3.txt, s3Class: s3.cls,
+            lapDiff: lp.txt,
+            idealDiff: id.txt, idealClass: id.cls
+          };
+        },
+
+        tyreAnalysis() {
+          if (!this.drivers.length) return null;
+          const drv = this.drivers.find(x => x.driver === this.tyreDriver) || this.drivers[0];
+          if (!drv) return null;
+          const ts = drv.tyre_stats || { stints: [], clean_laps: 0, best_lap: '-', top3_avg: '-', cur_pace: '-', deg_vs_best: null, deg_vs_top3: null };
+
+          const deg = this.tyreRef === 'top3' ? ts.deg_vs_top3 : ts.deg_vs_best;
+          const refPace = this.tyreRef === 'top3' ? ts.top3_avg : ts.best_lap;
+
+          if (drv.retired) {
+            return {
+              driver: drv.driver, pos: drv.pos, curPace: ts.cur_pace, refPace,
+              stints: ts.stints, status: 'Poza wyścigiem (OUT)',
+              badgeClass: 'bg-zinc-800 text-zinc-400'
+            };
+          }
+
+          if (deg === null || deg === undefined || ts.clean_laps < 2) {
+            return {
+              driver: drv.driver, pos: drv.pos, curPace: ts.cur_pace, refPace,
+              stints: ts.stints, status: 'Zbieranie tempa na tym komplecie (min. 2 czyste okr.)...',
+              badgeClass: 'bg-zinc-800 text-zinc-400'
+            };
+          }
+
+          const sign = deg >= 0 ? '+' : '';
+          const degStr = `${sign}${deg.toFixed(2)}s/okr`;
+          let status = '';
+          let badgeClass = '';
+
+          if (deg <= 0.15) {
+            status = `🟢 Świeże / Stabilne (${degStr})`;
+            badgeClass = 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+          } else if (deg <= 0.50) {
+            status = `🟡 Lekki spadek tempa (${degStr})`;
+            badgeClass = 'bg-amber-500/20 text-amber-300 border border-amber-500/40';
+          } else {
+            status = `🔴 Mocna degradacja / Klif (${degStr})`;
+            badgeClass = 'bg-red-500/20 text-red-400 border border-red-500/40 animate-pulse';
+          }
+
+          return {
+            driver: drv.driver,
+            pos: drv.pos,
+            curPace: ts.cur_pace,
+            refPace,
+            stints: ts.stints,
+            status,
+            badgeClass
+          };
+        },
+
+        pitForecast() {
+          if (!this.drivers.length) return null;
+          const drv = this.drivers.find(x => x.driver === this.pitDriver) || this.drivers[0];
+          if (!drv || drv.retired || drv.gap_val === undefined || drv.gap_val >= 9999) {
+            return {
+              driver: drv ? drv.driver : '-', curPos: drv ? drv.pos : '-', newPos: '-',
+              aheadDriver: null, context: '', status: 'Brak danych (OUT / zdublowany)',
+              badgeClass: 'bg-zinc-800 text-zinc-400'
+            };
+          }
+
+          const exitGap = drv.gap_val + this.pitLoss;
+          const others = this.drivers.filter(x => x.driver !== drv.driver && !x.retired && x.gap_val < 9999);
+
+          let ahead = null;
+          let behind = null;
+          let newPos = 1;
+
+          for (const o of others) {
+            if (o.gap_val <= exitGap) {
+              ahead = o;
+              newPos++;
+            } else if (!behind) {
+              behind = o;
+            }
+          }
+
+          let context = '';
+          let status = '';
+          let badgeClass = '';
+
+          if (!ahead) {
+            const margin = behind ? (behind.gap_val - exitGap).toFixed(1) : '∞';
+            context = behind ? `(${margin}s przed ${behind.driver})` : '';
+            status = '👑 WRACA NA P1';
+            badgeClass = 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40';
+          } else {
+            const gapBehindAhead = exitGap - ahead.gap_val;
+            context = `(${gapBehindAhead.toFixed(1)}s za ${ahead.driver})`;
+            if (gapBehindAhead < 2.0) {
+              status = `⚠️ KOREK za ${ahead.driver}`;
+              badgeClass = 'bg-red-500/20 text-red-400 border border-red-500/40';
+            } else {
+              status = '✅ CZYSTE POWIETRZE';
+              badgeClass = 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+            }
+          }
+
+          return {
+            driver: drv.driver,
+            curPos: drv.pos,
+            newPos,
+            aheadDriver: ahead ? ahead.driver : null,
+            context,
+            status,
+            badgeClass
+          };
+        },
+
+        prediction() {
+          if (this.drivers.length < this.pairPos + 1) return null;
+          const ahead = this.drivers[this.pairPos - 1];
+          const chaser = this.drivers[this.pairPos];
+
+          if (ahead.retired || chaser.retired) {
+            return {
+              ahead: ahead.driver, chaser: chaser.driver, intStr: chaser.int,
+              text: 'Jeden z kierowców poza wyścigiem',
+              badgeClass: 'bg-zinc-800 text-zinc-400'
+            };
+          }
+
+          if (chaser.int_val < 0.9) {
+            return {
+              ahead: ahead.driver, chaser: chaser.driver, intStr: chaser.int,
+              text: `🔥 W strefie ataku (walka o P${this.pairPos})`,
+              badgeClass: 'bg-red-500/20 text-red-400 border border-red-500/40 animate-pulse'
+            };
+          }
+
+          if (!chaser.pace_self || !chaser.pace_ahead || chaser.int_val >= 999) {
+            return {
+              ahead: ahead.driver, chaser: chaser.driver, intStr: chaser.int,
+              text: 'Zbieranie czystego tempa (min. 2 okr.)...',
+              badgeClass: 'bg-zinc-800 text-zinc-400'
+            };
+          }
+
+          const delta = chaser.pace_ahead - chaser.pace_self;
+
+          if (Math.abs(delta) < 0.10) {
+            return {
+              ahead: ahead.driver, chaser: chaser.driver, intStr: chaser.int,
+              text: `⚖️ Równe tempo (status quo • ${delta >= 0 ? '-' : '+'}${Math.abs(delta).toFixed(2)}s/okr)`,
+              badgeClass: 'bg-zinc-800 text-zinc-300 border border-white/10'
+            };
+          }
+
+          if (delta <= -0.10) {
+            return {
+              ahead: ahead.driver, chaser: chaser.driver, intStr: chaser.int,
+              text: `🛡️ ${ahead.driver} bezpieczny (odjeżdża +${Math.abs(delta).toFixed(2)}s/okr)`,
+              badgeClass: 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+            };
+          }
+
+          const gapToAttack = Math.max(0.1, chaser.int_val - 0.8);
+          const lapsToCatch = gapToAttack / delta;
+          const catchLap = Math.ceil(this.lap + lapsToCatch);
+
+          if (catchLap <= this.maxLap) {
+            return {
+              ahead: ahead.driver, chaser: chaser.driver, intStr: chaser.int,
+              text: `⚡ ${chaser.driver} w strefie ataku na okr. ${catchLap} (za ~${Math.ceil(lapsToCatch)} okr. • -${delta.toFixed(2)}s/okr)`,
+              badgeClass: 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+            };
+          } else {
+            return {
+              ahead: ahead.driver, chaser: chaser.driver, intStr: chaser.int,
+              text: `⏳ ${chaser.driver} odrabia (-${delta.toFixed(2)}s/okr), ale zabraknie okrążeń`,
+              badgeClass: 'bg-zinc-800 text-zinc-300 border border-white/10'
+            };
+          }
+        },
+
+        tireClass(compound) {
+          const c = compound.toUpperCase();
+          if (c.includes('SOFT')) return 'border-red-500/40 bg-red-500/10 text-red-400';
+          if (c.includes('MEDIUM')) return 'border-yellow-500/40 bg-yellow-500/10 text-yellow-400';
+          if (c.includes('HARD')) return 'border-zinc-400/40 bg-zinc-400/10 text-zinc-200';
+          if (c.includes('INTER')) return 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400';
+          if (c.includes('WET')) return 'border-sky-500/40 bg-sky-500/10 text-sky-400';
+          return 'border-zinc-700 bg-zinc-800 text-zinc-400';
+        }
+      }
+    }
+  </script>
+</body>
+</html>
